@@ -17,9 +17,10 @@ BEFORE YOU START
 -----------------
 1. This must be installed on the PC that is (or will be) connected to the
    HORIBA Yumizen H500/H500E analyzer.
-2. Python 3.11 or newer must be installed on this PC, with the box
-   "Add python.exe to PATH" checked during its setup.
-   Download it from: https://www.python.org/downloads/
+2. 64-bit Python 3.11 or newer must be installed **for all users** on this
+   PC. Download it from: https://www.python.org/downloads/
+   A per-user Python installation or virtual environment is not suitable
+   for the LocalSystem service.
 3. This PC needs internet access during installation (to download some
    required Python packages). After installation, internet access is not
    required for normal day-to-day use.
@@ -36,6 +37,15 @@ Do not rename any of the files inside it.
 
 STEP 2 - RUN THE INSTALLER
 -----------------------------
+If this PC already has an older venv-based installation, first open an
+administrator PowerShell in its existing folder and remove its service:
+
+       .\.venv\Scripts\python.exe service_installer.pyc stop
+       .\.venv\Scripts\python.exe service_installer.pyc remove
+
+Keep the existing .env, license.lic, and data folder when replacing the
+package. The new installer does not use or delete the old .venv.
+
 1. Click Start, type "PowerShell", right-click "Windows PowerShell" and
    choose "Run as administrator".
 2. In the PowerShell window, type the following two lines, pressing Enter
@@ -50,9 +60,14 @@ STEP 2 - RUN THE INSTALLER
        .\install.ps1
 
    and press Enter. This will take a few minutes. It will:
-     - Set up everything the service needs to run
+     - Install dependencies into the machine-wide Python installation
+     - Register pywin32 for machine-wide service use
      - Lock the software to this PC
      - Install and start the "Lab Decoder Service" in the background
+
+   The service runs as LocalSystem and does not need any user's credentials
+   or an interactive login. The one-time installation must run as
+   Administrator.
 
 
 STEP 3 - LICENSE ACTIVATION
@@ -163,7 +178,9 @@ The service shows as "Stopped" a few seconds after starting
     issued for:
 
         cd C:\LabDecoderService
-        .\.venv\Scripts\python.exe -m app.services.license
+        . .\python_runtime.ps1
+        $python = Get-LabDecoderPython
+        & $python -m app.services.license
 
     If it doesn't match, ask whoever provided the software to re-issue the
     license for this Machine ID.

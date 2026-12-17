@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
-# Installs the Lab Decoder Service: creates a virtual environment, installs
-# dependencies, then installs and starts the Windows service.
+# Installs the Lab Decoder Service into a machine-wide Python installation
+# so its LocalSystem service can load Python and pywin32 without user credentials.
 
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -17,25 +17,27 @@ if (-not (Test-Admin)) {
 }
 
 Write-Host "== Checking for Python ==" -ForegroundColor Cyan
-$python = Get-Command python -ErrorAction SilentlyContinue
-if (-not $python) {
-    Write-Error "Python was not found on PATH. Install Python 3.11+ (from python.org, with 'Add to PATH' checked) and re-run this script."
-    exit 1
+. "$PSScriptRoot\python_runtime.ps1"
+$python = Get-LabDecoderPython
+$pyVersion = (& $python --version) 2>&1
+Write-Host "Using machine-wide Python at $python ($pyVersion)"
+
+Write-Host "== Installing service dependencies into the machine-wide Python ==" -ForegroundColor Cyan
+& $python -m pip install -r requirements.txt
+if ($LASTEXITCODE -ne 0) {
+    throw "Installing Python dependencies failed with exit code $LASTEXITCODE."
 }
 
-$pyVersion = (& python --version) 2>&1
-Write-Host "Found $pyVersion"
-
-if (-not (Test-Path ".venv")) {
-    Write-Host "== Creating virtual environment (.venv) ==" -ForegroundColor Cyan
-    python -m venv .venv
-} else {
-    Write-Host "== Virtual environment already exists, reusing .venv ==" -ForegroundColor Cyan
+Write-Host "== Registering pywin32 for machine-wide service use ==" -ForegroundColor Cyan
+$pythonScripts = Join-Path (Split-Path $python -Parent) "Scripts"
+$pywin32PostInstall = Join-Path $pythonScripts "pywin32_postinstall.py"
+if (-not (Test-Path $pywin32PostInstall)) {
+    throw "The pywin32 post-install script was not found at $pywin32PostInstall."
 }
-
-Write-Host "== Installing dependencies ==" -ForegroundColor Cyan
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+& $python $pywin32PostInstall -install
+if ($LASTEXITCODE -ne 0) {
+    throw "The pywin32 post-install step failed with exit code $LASTEXITCODE."
+}
 
 if (-not (Test-Path ".env")) {
     Write-Host "== Generating .env with a random session secret ==" -ForegroundColor Cyan
@@ -52,7 +54,10 @@ if (Test-Path "app\main.py") {
     # Compiles with -b (legacy layout: module.pyc next to module.py, not
     # __pycache__), using THIS machine's own Python - so it's never pinned to
     # a build machine's Python version like a pre-shipped .pyc would be.
-    .\.venv\Scripts\python.exe -m compileall -b -q app service_installer.py
+    & $python -m compileall -b -q app service_installer.py
+    if ($LASTEXITCODE -ne 0) {
+        throw "Compiling the application failed with exit code $LASTEXITCODE."
+    }
     Get-ChildItem -Path "app" -Recurse -Filter "*.py" | Remove-Item -Force
     Remove-Item "service_installer.py" -Force
     Get-ChildItem -Path "app" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
@@ -61,14 +66,14 @@ if (Test-Path "app\main.py") {
 }
 
 Write-Host "== Installing Windows service ==" -ForegroundColor Cyan
-.\.venv\Scripts\python.exe service_installer.pyc install
+& $python service_installer.pyc install
+if ($LASTEXITCODE -ne 0) {
+    throw "Installing LabDecoderService failed with exit code $LASTEXITCODE."
+}
 
 Write-Host "== Starting Windows service ==" -ForegroundColor Cyan
-try {
-    .\.venv\Scripts\python.exe service_installer.pyc start
-} catch {
-    # handled by the license check below
-}
+& $python service_installer.pyc start
+$startExitCode = $LASTEXITCODE
 
 Write-Host ""
 Start-Sleep -Seconds 2
@@ -81,10 +86,13 @@ if ($service -and $service.Status -eq "Running") {
     Write-Host "IMPORTANT: change the default admin password for production use -" -ForegroundColor Yellow
     Write-Host "set ADMIN_PASSWORD in .env, then run: .\manage_service.ps1 restart" -ForegroundColor Yellow
 } else {
-    Write-Host "The service was installed but is not running yet - this almost" -ForegroundColor Yellow
-    Write-Host "always means a license.lic file is needed. This machine's ID is:" -ForegroundColor Yellow
+    Write-Host "The service was installed but did not reach the running state." -ForegroundColor Yellow
+    if ($startExitCode -ne 0) {
+        Write-Host "The start command returned exit code $startExitCode." -ForegroundColor Yellow
+    }
+    Write-Host "If a license.lic has not been issued yet, this machine's ID is:" -ForegroundColor Yellow
     Write-Host ""
-    .\.venv\Scripts\python.exe -m app.services.license
+    & $python -m app.services.license
     Write-Host ""
     Write-Host "Send that ID to your vendor for a license.lic file, place it in" -ForegroundColor Yellow
     Write-Host "this folder (next to service_installer.pyc), then run:" -ForegroundColor Yellow

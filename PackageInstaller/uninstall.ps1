@@ -1,5 +1,5 @@
 #Requires -RunAsAdministrator
-# Stops and removes the Lab Decoder Service (does not delete .venv or data).
+# Stops and removes the Lab Decoder Service (does not delete Python packages or data).
 
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -15,8 +15,15 @@ if (-not (Test-Admin)) {
     exit 1
 }
 
-$entry = if (Test-Path "service_installer.pyc") { "service_installer.pyc" } else { "service_installer.py" }
-.\.venv\Scripts\python.exe $entry stop
-.\.venv\Scripts\python.exe $entry remove
+$runtimeHelper = Join-Path $PSScriptRoot "python_runtime.ps1"
+if (-not (Test-Path $runtimeHelper)) {
+    throw "Missing Python runtime helper: $runtimeHelper"
+}
+. $runtimeHelper
+$python = Get-LabDecoderPython
 
-Write-Host "Lab Decoder Service stopped and removed." -ForegroundColor Green
+$entry = if (Test-Path "service_installer.pyc") { "service_installer.pyc" } else { "service_installer.py" }
+& $python $entry stop
+& $python $entry remove
+
+Write-Host "Lab Decoder Service stopped and removed. Machine-wide Python packages were left installed." -ForegroundColor Green

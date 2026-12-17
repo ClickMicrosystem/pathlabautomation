@@ -54,7 +54,9 @@ are available at `/docs` (Swagger UI) and `/redoc`.
 ## Windows Service Deployment
 
 For a customer install on Windows, the app can run as a background service so
-the dashboard, API, and socket listener stay up together.
+the dashboard, API, and socket listener stay up together. The packaged
+installer uses a machine-wide Python installation and runs the service as
+`LocalSystem`, so no user credentials or interactive login are needed.
 
 The `PackageInstaller/` folder is a self-contained copy of this project set
 up for exactly that: copy the whole folder to the target machine and run
@@ -62,15 +64,16 @@ up for exactly that: copy the whole folder to the target machine and run
 [PackageInstaller/README.md](PackageInstaller/README.md) for full steps,
 service management (`manage_service.ps1`), and uninstall instructions.
 
-To install directly from this working copy instead (e.g. for local testing):
+For local development, run the app directly:
 
 ```powershell
 pip install -r requirements.txt
-.venv\Scripts\python.exe service_installer.py install
-.venv\Scripts\python.exe service_installer.py start
-.venv\Scripts\python.exe service_installer.py stop
-.venv\Scripts\python.exe service_installer.py remove
+uvicorn app.main:app --reload
 ```
+
+Do not install the Windows service from a per-user Python or virtual
+environment. For service deployment, use `PackageInstaller\install.ps1` and
+install 64-bit Python 3.11+ for all users on the target machine first.
 
 ### Build the production ZIP
 
