@@ -119,14 +119,11 @@ def verify_license(license_path: Optional[Path] = None) -> Dict[str, Any]:
 
 
 def _bypass_active() -> bool:
-    if "pytest" in sys.modules:
-        return True
-    return os.environ.get("LICENSE_BYPASS") == "1"
+    return "pytest" in sys.modules
 
 
 def ensure_licensed() -> None:
-    """Call once at process startup. Raises LicenseError if unlicensed,
-    unless running under pytest or LICENSE_BYPASS=1 is set (local dev)."""
+    """Validate the installed license; pytest may bypass this for isolated tests."""
     if _bypass_active():
         return
     verify_license()

@@ -14,12 +14,25 @@ logger = get_logger(__name__)
 
 def _build_listener(row: Dict[str, Any]) -> Optional[_BaseAnalyzerLink]:
     if row["connection_type"] == "network":
-        return AnalyzerListener(host="0.0.0.0", port=int(row["tcp_port"]))
+        return AnalyzerListener(
+            host="0.0.0.0",
+            port=int(row["tcp_port"]),
+            connection_id=row["id"],
+            machine_id=row.get("machine_id"),
+            analyzer_name=row.get("expected_sender_name"),
+            expected_analyzer_ip=row.get("analyzer_ip"),
+        )
     if row["connection_type"] == "serial":
         if not row.get("com_port"):
             logger.warning("Serial connection id=%s has no com_port configured; skipping", row["id"])
             return None
-        return SerialAnalyzerListener(com_port=row["com_port"], baud_rate=int(row["baud_rate"] or 9600))
+        return SerialAnalyzerListener(
+            com_port=row["com_port"],
+            baud_rate=int(row["baud_rate"] or 9600),
+            connection_id=row["id"],
+            machine_id=row.get("machine_id"),
+            analyzer_name=row.get("expected_sender_name"),
+        )
     logger.error("Unknown connection_type=%r for connection id=%s", row["connection_type"], row["id"])
     return None
 
@@ -27,6 +40,7 @@ def _build_listener(row: Dict[str, Any]) -> Optional[_BaseAnalyzerLink]:
 class ConnectionManager:
     def __init__(self):
         self.listeners: Dict[int, _BaseAnalyzerLink] = {}
+        self._listener_configs: Dict[int, tuple[Any, ...]] = {}
 
     def sync_from_db(self) -> None:
         """(Re)build listeners to match the current DB rows: start enabled ones, stop/drop
@@ -35,8 +49,13 @@ class ConnectionManager:
 
         for connection_id in list(self.listeners.keys()):
             row = rows.get(connection_id)
-            if row is None or not row["enabled"]:
+            if (
+                row is None
+                or not row["enabled"]
+                or self._listener_configs.get(connection_id) != self._signature(row)
+            ):
                 self.listeners.pop(connection_id).stop()
+                self._listener_configs.pop(connection_id, None)
 
         for connection_id, row in rows.items():
             if not row["enabled"]:
@@ -48,11 +67,27 @@ class ConnectionManager:
                 continue
             listener.start()
             self.listeners[connection_id] = listener
+            self._listener_configs[connection_id] = self._signature(row)
+
+    @staticmethod
+    def _signature(row: Dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            row.get("connection_type"),
+            row.get("tcp_port"),
+            row.get("com_port"),
+            row.get("baud_rate"),
+            row.get("machine_id"),
+            row.get("machine_name"),
+            row.get("expected_sender_name"),
+            row.get("label"),
+            row.get("analyzer_ip"),
+        )
 
     def stop_all(self) -> None:
         for listener in self.listeners.values():
             listener.stop()
         self.listeners.clear()
+        self._listener_configs.clear()
 
     def ensure_all_running(self) -> None:
         for listener in self.listeners.values():

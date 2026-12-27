@@ -441,7 +441,7 @@
             <label for="machine_id">Active Device Link</label>
             <select id="machine_id" name="machine_id" onchange="this.form.submit()">
               {% for option in machines %}
-              <option value="{{ option.id }}" {% if option.id == active_machine.id %}selected{% endif %}>Connected Device - {{ option.machine_name }}</option>
+              <option value="{{ option.id }}" {% if option.id == active_machine.id %}selected{% endif %}>Connected Device - {{ option.machine_name }} ({{ option.status }})</option>
               {% endfor %}
             </select>
           </form>

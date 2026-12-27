@@ -8,6 +8,10 @@ from typing import Optional
 import serial
 from serial.tools import list_ports
 
+from app.services.database import (
+    record_connection_active,
+    record_connection_inactive,
+)
 from app.services.socket_listener import ConnectionClosedError, _BaseAnalyzerLink
 from app.utils.logger import get_logger
 
@@ -34,9 +38,10 @@ class _SerialTransport:
 
 
 class _SerialTransportContext:
-    def __init__(self, com_port: str, baud_rate: int):
+    def __init__(self, com_port: str, baud_rate: int, connection_id: Optional[int] = None):
         self.com_port = com_port
         self.baud_rate = baud_rate
+        self.connection_id = connection_id
         self._ser: Optional["serial.Serial"] = None
 
     def __enter__(self) -> _SerialTransport:
@@ -49,6 +54,8 @@ class _SerialTransportContext:
             timeout=0.5,
         )
         logger.info("Serial analyzer listener active on %s @ %s baud", self.com_port, self.baud_rate)
+        if self.connection_id is not None:
+            record_connection_active(self.connection_id, None, None, None, None)
         return _SerialTransport(self._ser)
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -57,18 +64,27 @@ class _SerialTransportContext:
                 self._ser.close()
             except Exception:
                 pass
+        if self.connection_id is not None:
+            record_connection_inactive(self.connection_id)
 
 
 class SerialAnalyzerListener(_BaseAnalyzerLink):
     capture_source = "serial"
 
-    def __init__(self, com_port: str, baud_rate: int = 9600):
-        super().__init__()
+    def __init__(
+        self,
+        com_port: str,
+        baud_rate: int = 9600,
+        connection_id: Optional[int] = None,
+        machine_id: Optional[int] = None,
+        analyzer_name: Optional[str] = None,
+    ):
+        super().__init__(connection_id, machine_id, analyzer_name)
         self.com_port = com_port
         self.baud_rate = baud_rate
 
     def _open(self):
-        return _SerialTransportContext(self.com_port, self.baud_rate)
+        return _SerialTransportContext(self.com_port, self.baud_rate, self.connection_id)
 
 
 def list_available_ports() -> list[dict]:

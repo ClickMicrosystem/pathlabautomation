@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import ipaddress
+import socket
 from pathlib import Path
 
 from fastapi import APIRouter, Form, Request
@@ -9,6 +11,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.services.database import (
     create_connection,
+    assign_connection_machine,
     delete_connection,
     delete_test_mapping,
     get_connection,
@@ -177,6 +180,30 @@ async def dashboard_page(request: Request):
     if not machines:
         upsert_machine(user["id"], "HORIBA Yumizen H500")
         machines = load_machines(user["id"])
+    connection_mapping_changed = False
+    for connection in list_connections():
+        if connection.get("machine_id") is not None:
+            continue
+        machine_name = connection["label"]
+        if connection["id"] == 1 and machine_name == "Default Network":
+            machine_name = "HORIBA Yumizen H500"
+        machine = next(
+            (item for item in machines if item["machine_name"] == machine_name),
+            None,
+        )
+        if (
+            machine is None
+            and connection["id"] == 1
+            and connection["label"] == "Default Network"
+            and len(machines) == 1
+        ):
+            machine = machines[0]
+        machine_id = machine["id"] if machine else upsert_machine(user["id"], machine_name)
+        assign_connection_machine(connection["id"], machine_id)
+        connection_mapping_changed = True
+        machines = load_machines(user["id"])
+    if connection_mapping_changed:
+        request.app.state.connection_manager.sync_from_db()
     if machines:
         seed_default_test_mappings(user["id"], machines[0]["id"])
     machine_test_count = sum(len(load_test_mappings(user["id"], machine["id"])) for machine in machines)
@@ -204,6 +231,7 @@ async def dashboard_page(request: Request):
             "request": request,
             "username": request.session.get("username", DEMO_USER),
             "user_name": lab_name,
+            "error": request.query_params.get("error"),
             "address": os.getenv("LAB_ADDRESS", "Main Laboratory Facility"),
             "contact": os.getenv("LAB_CONTACT", ""),
             "machines": machines,
@@ -211,6 +239,7 @@ async def dashboard_page(request: Request):
             "machine_subnet_mask": DEFAULT_MACHINE_SUBNET_MASK,
             "machine_port": DEFAULT_MACHINE_PORT,
             "computer_ip": get_local_ip(),
+            "host_name": socket.gethostname(),
             "computer_subnet_mask": COMPUTER_SUBNET_MASK,
             "test_count": machine_test_count,
             "bookings": bookings,
@@ -233,6 +262,8 @@ async def add_connection(
     tcp_port: int = Form(None),
     com_port: str = Form(None),
     baud_rate: int = Form(None),
+    analyzer_ip: str = Form(None),
+    expected_sender_name: str = Form(None),
 ):
     if not _authed(request):
         return RedirectResponse("/login", status_code=302)
@@ -240,13 +271,35 @@ async def add_connection(
     if connection_type not in ("network", "serial"):
         return RedirectResponse("/dashboard?error=Invalid+connection+type", status_code=302)
 
-    create_connection(
-        label=label.strip() or ("Network Connection" if connection_type == "network" else "USB Connection"),
-        connection_type=connection_type,
-        tcp_port=tcp_port if connection_type == "network" else None,
-        com_port=com_port if connection_type == "serial" else None,
-        baud_rate=baud_rate if connection_type == "serial" else None,
+    clean_label = label.strip() or (
+        "Network Connection" if connection_type == "network" else "USB Connection"
     )
+    clean_analyzer_ip = analyzer_ip.strip() if analyzer_ip else None
+    if clean_analyzer_ip:
+        try:
+            ipaddress.ip_address(clean_analyzer_ip)
+        except ValueError:
+            return RedirectResponse("/dashboard?error=Invalid+analyzer+IP+address", status_code=302)
+
+    try:
+        connection_id = create_connection(
+            label=clean_label,
+            connection_type=connection_type,
+            tcp_port=tcp_port if connection_type == "network" else None,
+            com_port=com_port if connection_type == "serial" else None,
+            baud_rate=baud_rate if connection_type == "serial" else None,
+            analyzer_ip=clean_analyzer_ip if connection_type == "network" else None,
+            expected_sender_name=(
+                expected_sender_name.strip() if expected_sender_name else None
+            ),
+        )
+    except ValueError as exc:
+        message = str(exc).replace(" ", "+")
+        return RedirectResponse(f"/dashboard?error={message}", status_code=302)
+    users = load_users()
+    user_id = users[0]["id"] if users else upsert_user(get_current_lab_name())
+    machine_id = upsert_machine(user_id, clean_label)
+    assign_connection_machine(connection_id, machine_id)
     request.app.state.connection_manager.sync_from_db()
     return RedirectResponse("/dashboard", status_code=302)
 

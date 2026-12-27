@@ -937,6 +937,9 @@
   </header>
 
   <main>
+    {% if error %}
+    <div role="alert" style="margin-bottom: 16px; padding: 12px; border: 1px solid #fecaca; border-radius: 8px; background: #fef2f2; color: #b91c1c;">{{ error.replace('+', ' ') }}</div>
+    {% endif %}
     <!-- Hero Banner -->
     <div class="hero-banner">
       <div class="hero-title">
@@ -1071,15 +1074,22 @@
           <div class="tile-lbl">Connected Instruments</div>
           <div class="tile-val">
             {% if machines %}
-              {% for m in machines %}{{ m.machine_name }}{% if not loop.last %}, {% endif %}{% endfor %}
+              {% for m in machines %}
+                <div style="margin-bottom: 6px;">
+                  {{ m.machine_name }}
+                  <span class="badge {{ 'badge-success' if m.status == 'Active' else 'badge-muted' }}">{{ m.status }}</span>
+                  {% if m.tcp_port %}<span class="ref-code">TCP {{ m.tcp_port }}</span>{% endif %}
+                  {% if m.analyzer_ip %}<span class="ref-code">{{ m.analyzer_ip }}{% if m.remote_port %}:{{ m.remote_port }}{% endif %}</span>{% endif %}
+                </div>
+              {% endfor %}
             {% else %}
               HORIBA Yumizen H500/H500E (Auto-detected)
             {% endif %}
           </div>
         </div>
         <div class="info-tile">
-          <div class="tile-lbl">Host / Computer IP Address</div>
-          <div class="tile-val"><span class="ref-code">{{ computer_ip }}</span></div>
+          <div class="tile-lbl">Host / Computer</div>
+          <div class="tile-val">{{ host_name }} <span class="ref-code">{{ computer_ip }}</span></div>
         </div>
         <div class="info-tile">
           <div class="tile-lbl">Total ASTM Results Decoded</div>
@@ -1091,13 +1101,15 @@
       <div style="margin-top: 24px;">
         <div style="font-weight: 700; font-size: 14px; margin-bottom: 12px;">Analyzer Connections</div>
         <div style="overflow-x: auto; border: 1px solid var(--border-color); border-radius: 12px;">
-          <table class="orders-table" style="min-width: 640px;">
+          <table class="orders-table" style="min-width: 980px;">
             <thead>
               <tr>
-                <th>Label</th>
+                <th>Analyzer</th>
                 <th>Type</th>
-                <th>Connection Params</th>
-                <th>Status</th>
+                <th>Configuration</th>
+                <th>Observed Endpoints</th>
+                <th>Last Communication</th>
+                <th>Device Status</th>
                 <th style="text-align: right;">Actions</th>
               </tr>
             </thead>
@@ -1114,19 +1126,34 @@
                 </td>
                 <td>
                   {% if c.connection_type == 'network' %}
-                    <span class="ref-code">0.0.0.0:{{ c.tcp_port }}</span>
+                    <div><span class="ref-code">Host listener 0.0.0.0:{{ c.tcp_port }}</span></div>
+                    <div style="margin-top: 4px;">Analyzer IP: {{ c.analyzer_ip or 'Learned on connection' }}</div>
                   {% else %}
                     <span class="ref-code">{{ c.com_port }} @ {{ c.baud_rate }} baud</span>
                   {% endif %}
+                  <div style="margin-top: 4px;">Expected ASTM sender: {{ c.expected_sender_name or 'Not configured' }}</div>
                 </td>
                 <td>
-                  {% if not c.enabled %}
-                    <span class="badge badge-muted">Disabled</span>
-                  {% elif c.running %}
-                    <span class="badge badge-success">Running</span>
+                  {% if c.connection_type == 'network' %}
+                    Host {{ c.local_ip or computer_ip }}:{{ c.local_port or c.tcp_port }}<br>
+                    Analyzer {{ c.remote_ip or 'Not connected' }}{% if c.remote_port %}:{{ c.remote_port }}{% endif %}
                   {% else %}
-                    <span class="badge badge-warning">Starting&hellip;</span>
+                    Serial port {{ c.com_port }}
                   {% endif %}
+                </td>
+                <td>
+                  {{ c.last_communication_result or 'No ASTM transmission yet' }}<br>
+                  <span style="font-size: 11px; color: var(--text-muted);">Last activity: {{ c.last_activity_at or 'Never' }}</span>
+                </td>
+                <td>
+                  {% if c.status == 'Active' %}
+                    <span class="badge badge-success">Active</span>
+                  {% else %}
+                    <span class="badge badge-muted">Inactive</span>
+                  {% endif %}
+                  <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">
+                    Listener {{ 'enabled' if c.enabled and c.running else 'disabled/stopped' }}
+                  </div>
                 </td>
                 <td style="text-align: right; white-space: nowrap;">
                   <form method="post" action="/connections/{{ c.id }}/toggle" style="display: inline;">
@@ -1139,7 +1166,7 @@
               </tr>
               {% else %}
               <tr>
-                <td colspan="5" style="text-align: center; color: var(--text-muted); font-style: italic; padding: 24px;">No analyzer connections configured yet. Add one below.</td>
+                <td colspan="7" style="text-align: center; color: var(--text-muted); font-style: italic; padding: 24px;">No analyzer connections configured yet. Add one below.</td>
               </tr>
               {% endfor %}
             </tbody>
@@ -1159,8 +1186,10 @@
             </select>
           </div>
           <div id="networkFields">
-            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">TCP Port</label>
+            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">Host TCP Port</label>
             <input type="number" name="tcp_port" class="search-input" style="width: 110px;" placeholder="5000" value="5000">
+            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; margin:10px 0 6px;">Analyzer IP (optional)</label>
+            <input type="text" name="analyzer_ip" class="search-input" style="width: 160px;" placeholder="e.g. 192.168.1.25">
           </div>
           <div id="serialFields" style="display: none;">
             <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">COM Port</label>
@@ -1180,6 +1209,10 @@
               <option value="57600">57600</option>
               <option value="115200">115200</option>
             </select>
+          </div>
+          <div>
+            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.04em; margin-bottom:6px;">Expected ASTM Sender Name (optional)</label>
+            <input type="text" name="expected_sender_name" class="search-input" style="width: 210px;" placeholder="Exact H-record sender name">
           </div>
           <button class="btn btn-primary" type="submit" style="padding: 9px 18px;">Add Connection</button>
         </form>

@@ -21,6 +21,7 @@ from app.services.piysan_service import (
     load_piysan_bookings,
     load_submission_logs,
     manual_submit_to_piysan,
+    process_due_submission_retries,
     save_piysan_bookings,
     save_submission_log,
     trigger_auto_submit,
@@ -50,6 +51,7 @@ def isolated_piysan_db(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.piysan_service.DECODED_DB_PATH", test_decoded_db_path)
     monkeypatch.setattr("app.services.database.MAPPING_DB_PATH", test_db_path)
     monkeypatch.setattr("app.services.database.DECODED_DB_PATH", test_decoded_db_path)
+    monkeypatch.setattr("app.services.database.RAW_DB_PATH", tmp_path / "test_raw_captures.sqlite3")
     # This test module also imports/uses MAPPING_DB_PATH directly for assertions.
     monkeypatch.setattr(sys.modules[__name__], "MAPPING_DB_PATH", test_db_path)
 
@@ -270,6 +272,43 @@ def test_trigger_auto_submit(mock_execute):
     assert len(logs) == 1
     assert logs[0]["reference_no"] == "REF_AUTO"
     assert logs[0]["status"] == "success"
+
+
+def test_auto_submit_retries_with_same_order_reference():
+    save_piysan_bookings([{
+        "reference_no": "REF_RETRY",
+        "machines": [{"tests": [{"test_id": 901, "test_name": "Total WBC"}]}],
+    }])
+    update_piysan_settings("9876543210", "pass", 1)
+    report = {
+        "order": {"sample_id": "REF_RETRY"},
+        "results": {"901": {"value": 15.2, "test_name": "Total WBC"}},
+    }
+
+    with patch(
+        "app.services.piysan_service.execute_piysan_request",
+        side_effect=RuntimeError("temporary network failure"),
+    ) as submit:
+        trigger_auto_submit(77, report)
+    assert submit.call_args.args[1] == "REF_RETRY"
+
+    with _lock, _connect(MAPPING_DB_PATH) as conn:
+        conn.execute(
+            "UPDATE piysan_submission_retries SET next_attempt_at = '2000-01-01 00:00:00'"
+        )
+
+    with patch(
+        "app.services.piysan_service.execute_piysan_request",
+        return_value={"status": "accepted"},
+    ) as retry:
+        assert process_due_submission_retries() == 1
+    retry.assert_called_once_with(
+        "submit_report", "REF_RETRY", {"901": 15.2}
+    )
+    with _lock, _connect(MAPPING_DB_PATH) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM piysan_submission_retries"
+        ).fetchone()[0] == 0
 
 
 @patch("app.services.piysan_service.execute_piysan_request")

@@ -318,6 +318,26 @@ def init_piysan_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS piysan_submission_retries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                reference_no TEXT NOT NULL UNIQUE,
+                raw_capture_id INTEGER,
+                payload TEXT NOT NULL,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_piysan_submission_retries_reference
+            ON piysan_submission_retries(reference_no)
+            """
+        )
         # Seed initial setting row
         conn.execute(
             """
@@ -643,6 +663,95 @@ def load_submission_logs(limit: int = 50) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+def enqueue_submission_retry(
+    reference_no: str,
+    raw_capture_id: Optional[int],
+    payload: Dict[str, Any],
+) -> None:
+    next_attempt_at = (datetime.now(timezone.utc) + timedelta(seconds=30)).replace(
+        tzinfo=None
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    init_piysan_db()
+    with _lock, _connect(MAPPING_DB_PATH) as conn:
+        conn.execute(
+            """
+            INSERT INTO piysan_submission_retries
+                (reference_no, raw_capture_id, payload, retry_count, next_attempt_at)
+            VALUES (?, ?, ?, 0, ?)
+            ON CONFLICT(reference_no) DO UPDATE SET
+                raw_capture_id = excluded.raw_capture_id,
+                payload = excluded.payload,
+                retry_count = 0,
+                next_attempt_at = excluded.next_attempt_at,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                reference_no,
+                raw_capture_id,
+                json.dumps(payload, ensure_ascii=False),
+                next_attempt_at,
+            ),
+        )
+        conn.commit()
+
+
+def load_due_submission_retries(limit: int = 20) -> List[Dict[str, Any]]:
+    init_piysan_db()
+    with _lock, _connect(MAPPING_DB_PATH) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, reference_no, raw_capture_id, payload, retry_count
+            FROM piysan_submission_retries
+            WHERE next_attempt_at <= CURRENT_TIMESTAMP
+            ORDER BY next_attempt_at, id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def reschedule_submission_retry(retry_id: int, retry_count: int) -> None:
+    delays = {1: 120, 2: 600}
+    delay_seconds = delays.get(retry_count, 600)
+    next_attempt_at = (datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)).replace(
+        tzinfo=None
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    init_piysan_db()
+    with _lock, _connect(MAPPING_DB_PATH) as conn:
+        if retry_count >= 3:
+            conn.execute("DELETE FROM piysan_submission_retries WHERE id = ?", (retry_id,))
+        else:
+            conn.execute(
+                """
+                UPDATE piysan_submission_retries
+                SET retry_count = ?, next_attempt_at = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (retry_count, next_attempt_at, retry_id),
+            )
+        conn.commit()
+
+
+def complete_submission_retry(retry_id: int) -> None:
+    init_piysan_db()
+    with _lock, _connect(MAPPING_DB_PATH) as conn:
+        conn.execute("DELETE FROM piysan_submission_retries WHERE id = ?", (retry_id,))
+        conn.commit()
+
+
+def clear_submission_retry(reference_no: str) -> None:
+    init_piysan_db()
+    with _lock, _connect(MAPPING_DB_PATH) as conn:
+        conn.execute(
+            """
+            DELETE FROM piysan_submission_retries WHERE reference_no = ?
+            """,
+            (reference_no,),
+        )
+        conn.commit()
+
+
 def toggle_skip_booking(reference_no: str, is_skipped: Optional[bool] = None) -> bool:
     """Toggle or explicitly set the skip status of a booking."""
     init_piysan_db()
@@ -850,6 +959,7 @@ def trigger_auto_submit(raw_capture_id: int, report: Dict[str, Any]) -> None:
             response,
             "success",
         )
+        clear_submission_retry(reference_no)
         logger.info("Successfully auto-submitted results to Piysan for booking %s", reference_no)
     except Exception as e:
         error_msg = str(e)
@@ -868,7 +978,69 @@ def trigger_auto_submit(raw_capture_id: int, report: Dict[str, Any]) -> None:
             "failed",
             error_msg,
         )
+        enqueue_submission_retry(
+            reference_no,
+            raw_capture_id,
+            {"results": results_to_submit},
+        )
         logger.exception("Failed to auto-submit results to Piysan LIS")
+
+
+def process_due_submission_retries() -> int:
+    """Retry failed LIS submissions with the original order reference."""
+    completed = 0
+    for retry in load_due_submission_retries():
+        payload = json.loads(retry["payload"])
+        results = payload.get("results", {})
+        try:
+            response = execute_piysan_request(
+                "submit_report",
+                retry["reference_no"],
+                results,
+            )
+        except Exception as exc:
+            retry_count = int(retry["retry_count"]) + 1
+            save_submission_log(
+                retry["reference_no"],
+                retry["raw_capture_id"],
+                {
+                    "reference_no": retry["reference_no"],
+                    "results": results,
+                },
+                None,
+                "failed",
+                str(exc),
+            )
+            reschedule_submission_retry(retry["id"], retry_count)
+            if retry_count >= 3:
+                logger.error(
+                    "Piysan retries exhausted for order %s",
+                    retry["reference_no"],
+                )
+            else:
+                logger.warning(
+                    "Piysan retry %s failed for order %s; another retry is scheduled",
+                    retry_count,
+                    retry["reference_no"],
+                )
+        else:
+            save_submission_log(
+                retry["reference_no"],
+                retry["raw_capture_id"],
+                {
+                    "reference_no": retry["reference_no"],
+                    "results": results,
+                },
+                response,
+                "success",
+            )
+            complete_submission_retry(retry["id"])
+            completed += 1
+            logger.info(
+                "Piysan retry succeeded for order %s",
+                retry["reference_no"],
+            )
+    return completed
 
 
 def manual_submit_to_piysan(reference_no: str) -> Dict[str, Any]:
@@ -923,6 +1095,7 @@ def manual_submit_to_piysan(reference_no: str) -> Dict[str, Any]:
             response,
             "success",
         )
+        clear_submission_retry(reference_no)
         return response
     except Exception as e:
         error_msg = str(e)
@@ -940,5 +1113,10 @@ def manual_submit_to_piysan(reference_no: str) -> Dict[str, Any]:
             response_data,
             "failed",
             error_msg,
+        )
+        enqueue_submission_retry(
+            reference_no,
+            raw_capture_id,
+            {"results": results_to_submit},
         )
         raise

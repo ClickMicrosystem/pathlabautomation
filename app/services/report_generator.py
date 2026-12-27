@@ -49,6 +49,7 @@ def generate_report(
     artifacts_dir: Path = ARTIFACTS_DIR,
     source: str = "api",
     raw_capture_id: Optional[int] = None,
+    machine_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Decode a raw ASTM capture and return the full structured response.
 
@@ -109,7 +110,12 @@ def generate_report(
             "warnings": parsed.warnings,
         },
     }
-    save_decoded_capture(source=source, payload=report, raw_capture_id=raw_capture_id)
+    save_decoded_capture(
+        source=source,
+        payload=report,
+        raw_capture_id=raw_capture_id,
+        machine_id=machine_id,
+    )
 
     # Auto-submit results to Piysan if configured and enabled
     try:

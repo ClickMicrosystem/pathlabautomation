@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 
 try:
@@ -50,14 +51,25 @@ class LabDecoderService(win32serviceutil.ServiceFramework):
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         win32event.SetEvent(self.stop_event)
 
+    def _wait_for_stop(self, shutdown_event):
+        win32event.WaitForSingleObject(self.stop_event, win32event.INFINITE)
+        shutdown_event.set()
+
     def SvcDoRun(self):
         _redirect_std_streams()
         servicemanager.LogInfoMsg("Lab Decoder Service starting")
         os.chdir(BASE_DIR)
         try:
+            shutdown_event = threading.Event()
+            threading.Thread(
+                target=self._wait_for_stop,
+                args=(shutdown_event,),
+                daemon=True,
+                name="WindowsServiceStopMonitor",
+            ).start()
             from app.service_runner import main
 
-            main()
+            main(shutdown_event)
         except Exception:
             import traceback
 

@@ -23,6 +23,7 @@ INSTALLER_FILES = [
     "install.ps1",
     "manage_service.ps1",
     "uninstall.ps1",
+    "python_runtime.ps1",
     "INSTALL.txt",
     "README.md",
     ".env.example",

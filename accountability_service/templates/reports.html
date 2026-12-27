@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Usage reports | Accountability Portal</title>
+  <style>
+    body { font: 14px Arial, sans-serif; margin: 24px; color: #172033; }
+    nav { display: flex; justify-content: space-between; margin-bottom: 24px; }
+    a { color: #4338ca; }
+    table { width: 100%; border-collapse: collapse; margin: 14px 0 30px; }
+    th, td { padding: 9px; border: 1px solid #dbe3ee; text-align: left; }
+    th { background: #f1f5f9; }
+    select, button { padding: 7px; }
+  </style>
+</head>
+<body>
+  <nav>
+    <strong>PathLab Accountability</strong>
+    <div><a href="/admin/hosts">Hosts</a>
+      <form method="post" action="/admin/logout" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Sign out</button></form></div>
+  </nav>
+  <h1>Usage report</h1>
+  <form method="get" action="/admin/reports">
+    <label for="period">Period</label>
+    <select name="period" id="period">
+      <option value="daily" {{ 'selected' if period == 'daily' else '' }}>Daily</option>
+      <option value="weekly" {{ 'selected' if period == 'weekly' else '' }}>Weekly</option>
+      <option value="monthly" {{ 'selected' if period == 'monthly' else '' }}>Monthly</option>
+    </select>
+    <button type="submit">View</button>
+    <a href="/admin/reports.csv?period={{ period }}">Export CSV</a>
+  </form>
+  <p>{{ start_date }} through {{ end_date }}</p>
+  <table>
+    <thead><tr><th>Host</th><th>Client</th><th>License reference</th><th>License status</th><th>Analyzer</th><th>Last connection</th><th>Last sync</th><th>Counted tests</th><th>Delayed</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.host_name }}<br><small>{{ row.host_id }}</small></td>
+        <td>{{ row.client_name }}</td>
+        <td>{{ row.license_reference or 'Not reported' }}</td>
+        <td>{{ row.license_status }}</td>
+        <td>{{ row.analyzer_name or row.analyzer_id }}</td>
+        <td>{{ row.last_activity_at or 'Not reported' }}</td>
+        <td>{{ row.last_sync_at or 'Not reported' }}</td>
+        <td><a href="/admin/reports?period={{ period }}&amp;host_id={{ row.host_id }}&amp;analyzer_id={{ row.analyzer_id }}">{{ row.test_count }}</a></td>
+        <td>{{ row.delayed_count or 0 }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="9">No usage events in this period.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if selected_host_id or selected_analyzer_id %}
+  <h2>Accepted usage-event detail</h2>
+  <p>Order references are hashed; patient identifiers and results are not collected.</p>
+  <table>
+    <thead><tr><th>Event time</th><th>Host ID</th><th>Analyzer</th><th>Order reference hash</th><th>Received</th><th>Sync delay</th></tr></thead>
+    <tbody>
+      {% for event in events %}
+      <tr>
+        <td>{{ event.event_time }}</td><td>{{ event.host_id }}</td>
+        <td>{{ event.analyzer_name or event.analyzer_id }}</td>
+        <td>{{ event.order_reference }}</td><td>{{ event.received_at }}</td>
+        <td>{{ 'Delayed' if event.delayed else 'On time' }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6">No accepted events match this selection.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <h2>Monthly archive</h2>
+  <table>
+    <thead><tr><th>Month</th><th>Host ID</th><th>Analyzer ID</th><th>Counted tests</th></tr></thead>
+    <tbody>
+      {% for row in aggregates %}
+      <tr><td>{{ row.month }}</td><td>{{ row.host_id }}</td><td>{{ row.analyzer_id }}</td><td>{{ row.test_count }}</td></tr>
+      {% else %}
+      <tr><td colspan="4">No monthly aggregates yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <h2>Recent audit and rejected-attempt records</h2>
+  <table>
+    <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
+    <tbody>
+      {% for audit in audits %}
+      <tr><td>{{ audit.occurred_at }}</td><td>{{ audit.actor }}</td><td>{{ audit.action }}</td><td>{{ audit.target or '' }}</td></tr>
+      {% else %}
+      <tr><td colspan="4">No audit records.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</body>
+</html>
